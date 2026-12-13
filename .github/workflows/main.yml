@@ -1,0 +1,178 @@
+name: Build Android APK & AAB
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout kode
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+
+      - name: Accept Android SDK Licenses
+        run: |
+          if [ -n "$ANDROID_HOME" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          fi
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-provider: basic
+
+      - name: Siapkan .env BuildConfig (Opsional dari GitHub Secrets)
+        env:
+          SECRET_API_BASE_URL: ${{ secrets.API_BASE_URL }}
+          SECRET_API_CLIENT_KEY: ${{ secrets.API_CLIENT_KEY }}
+          SECRET_VITE_API_BASE_URL: ${{ secrets.VITE_API_BASE_URL }}
+          SECRET_VITE_SERVER_CODE: ${{ secrets.VITE_SERVER_CODE }}
+          SECRET_VITE_APP_SIGNATURE: ${{ secrets.VITE_APP_SIGNATURE }}
+        run: |
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+
+          lines = Path('.env.example').read_text(encoding='utf-8').splitlines()
+          updates = {}
+          api_base = os.environ.get('SECRET_API_BASE_URL', '').strip()
+          vite_base = os.environ.get('SECRET_VITE_API_BASE_URL', '').strip()
+          client_key = os.environ.get('SECRET_API_CLIENT_KEY', '').strip()
+          server_code = os.environ.get('SECRET_VITE_SERVER_CODE', '').strip()
+          app_sig = os.environ.get('SECRET_VITE_APP_SIGNATURE', '').strip()
+
+          if api_base:
+              updates['API_BASE_URL'] = api_base.rstrip('/')
+              updates['VITE_API_BASE_URL'] = api_base.rstrip('/')
+          if vite_base:
+              updates['VITE_API_BASE_URL'] = vite_base.rstrip('/')
+          if client_key:
+              updates['API_CLIENT_KEY'] = client_key
+          if server_code:
+              updates['VITE_SERVER_CODE'] = server_code
+          if app_sig:
+              updates['VITE_APP_SIGNATURE'] = app_sig
+
+          out = []
+          seen = set()
+          for line in lines:
+              stripped = line.strip()
+              if stripped and not stripped.startswith('#') and '=' in line:
+                  k = line.split('=', 1)[0].strip()
+                  if k in updates:
+                      out.append(f"{k}={updates[k]}")
+                      seen.add(k)
+                      continue
+              out.append(line)
+          for k, v in updates.items():
+              if k not in seen:
+                  out.append(f"{k}={v}")
+
+          Path('.env').write_text('\n'.join(out) + '\n', encoding='utf-8')
+          PY
+
+      - name: Siapkan Debug Keystore
+        run: |
+          if [ -f debug.keystore.base64 ]; then
+            tr -d '\r\n ' < debug.keystore.base64 | base64 -d > debug.keystore || true
+          fi
+          if [ ! -s debug.keystore ]; then
+            keytool -genkeypair -v -keystore debug.keystore \
+              -storepass android -alias androiddebugkey -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Siapkan Release Upload Keystore (Signing)
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          SECRET_STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          SECRET_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          KEYSTORE_FILE="${{ github.workspace }}/my-upload-key.jks"
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$SECRET_STORE_PASSWORD" ] && [ -n "$SECRET_KEY_PASSWORD" ]; then
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > "$KEYSTORE_FILE"
+            echo "KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
+            echo "STORE_PASSWORD=$SECRET_STORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=$SECRET_KEY_PASSWORD" >> "$GITHUB_ENV"
+            echo "SIGNING_MODE=PRODUCTION_SECRET" >> "$GITHUB_ENV"
+            echo "Menggunakan Upload Keystore resmi dari GitHub Secrets (alias: upload)."
+          else
+            TEMP_PASS="kasirku-ci-temp-2026"
+            rm -f "$KEYSTORE_FILE"
+            keytool -genkeypair -v -keystore "$KEYSTORE_FILE" \
+              -storepass "$TEMP_PASS" -alias upload -keypass "$TEMP_PASS" \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Kasir KU CI,OU=Mobile,O=Mahika Tech,C=ID"
+            echo "KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
+            echo "STORE_PASSWORD=$TEMP_PASS" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=$TEMP_PASS" >> "$GITHUB_ENV"
+            echo "SIGNING_MODE=TEMPORARY_CI" >> "$GITHUB_ENV"
+            echo "PERINGATAN: GitHub Secrets (ANDROID_KEYSTORE_BASE64, STORE_PASSWORD, KEY_PASSWORD) belum diisi. Menggunakan keystore sementara untuk verifikasi build."
+          fi
+
+      - name: Build Debug APK, Release APK, & Release AAB
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug assembleRelease bundleRelease --no-daemon --no-configuration-cache --no-problems-report --stacktrace
+
+      - name: Verifikasi Tanda Tangan Release APK & AAB
+        run: |
+          echo "=== Verifikasi Tanda Tangan AAB ==="
+          jarsigner -verify app/build/outputs/bundle/release/app-release.aab | head -n 15
+
+          echo "=== Verifikasi Tanda Tangan Release APK ==="
+          APKSIGNER_BIN="$(find "$ANDROID_HOME/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1)"
+          if [ -n "$APKSIGNER_BIN" ]; then
+            "$APKSIGNER_BIN" verify --print-certs app/build/outputs/apk/release/app-release.apk
+          else
+            jarsigner -verify app/build/outputs/apk/release/app-release.apk | head -n 15
+          fi
+
+          {
+            echo "## Hasil Build Kasir KU"
+            echo "- **Mode Tanda Tangan Release:** \`${SIGNING_MODE}\`"
+            if [ "${SIGNING_MODE}" != "PRODUCTION_SECRET" ]; then
+              echo "- **Catatan Play Store:** Tambahkan GitHub Secrets \`ANDROID_KEYSTORE_BASE64\`, \`STORE_PASSWORD\`, dan \`KEY_PASSWORD\` (dengan \`alias = upload\`) agar AAB/APK ditandatangani keystore produksi tetap."
+            fi
+            echo "- **Debug APK:** \`app/build/outputs/apk/debug/app-debug.apk\`"
+            echo "- **Release APK (Signed):** \`app/build/outputs/apk/release/app-release.apk\`"
+            echo "- **Release AAB (Signed):** \`app/build/outputs/bundle/release/app-release.aab\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Debug APK ke Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: KasirKU-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+
+      - name: Upload Signed Release APK ke Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: KasirKU-release-apk
+          path: app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+
+      - name: Upload Signed Release AAB ke Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: KasirKU-release-aab
+          path: app/build/outputs/bundle/release/app-release.aab
+          if-no-files-found: error
+
+      - name: Upload ProGuard Mapping ke Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: KasirKU-release-mapping
+          path: app/build/outputs/mapping/release/mapping.txt
+          if-no-files-found: ignore
