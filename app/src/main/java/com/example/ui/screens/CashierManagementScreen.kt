@@ -361,12 +361,13 @@ fun CashierManagementScreen(viewModel: KasirViewModel) {
             initial = editingCashier,
             viewModel = viewModel,
             onDismiss = { showDialog = false },
-            onSave = { nama, username, password, noTelepon, fotoUrl, email ->
+            onSave = { nama, username, password, confirmPassword, noTelepon, fotoUrl, email ->
                 viewModel.saveCashier(
                     existingId = editingCashier?.id,
                     nama = nama,
                     username = username,
                     password = password,
+                    confirmPassword = confirmPassword,
                     noTelepon = noTelepon,
                     fotoUrl = fotoUrl,
                     email = email
@@ -728,15 +729,20 @@ private fun CashierFormDialog(
     initial: UserAccount?,
     viewModel: KasirViewModel,
     onDismiss: () -> Unit,
-    onSave: (String, String, String, String, String, String) -> Unit
+    onSave: (String, String, String, String, String, String, String) -> Unit
 ) {
+    val sanitizedInitialPassword = remember(initial) {
+        initial?.password?.takeIf { !it.startsWith("$2") }.orEmpty()
+    }
     var nama by remember { mutableStateOf(initial?.nama ?: "") }
     var email by remember { mutableStateOf(initial?.email ?: "") }
     var username by remember { mutableStateOf(initial?.username ?: "") }
-    var password by remember { mutableStateOf(initial?.password ?: "") }
+    var password by remember { mutableStateOf(sanitizedInitialPassword) }
+    var confirmPassword by remember { mutableStateOf(sanitizedInitialPassword) }
     var noTelepon by remember { mutableStateOf(initial?.noTelepon ?: "") }
     var fotoUrl by remember { mutableStateOf(initial?.fotoUrl ?: "") }
     var showPass by remember { mutableStateOf(false) }
+    var showConfirmPass by remember { mutableStateOf(false) }
 
     val users by viewModel.users.collectAsStateWithLifecycle()
     val trimmedUsername = username.trim()
@@ -848,22 +854,58 @@ private fun CashierFormDialog(
                         }
                     }
                 }
+                val isNewEmployee = initial == null
+                val passwordMismatch = password != confirmPassword
+                val passwordValid = if (isNewEmployee) {
+                    password.isNotEmpty() && !passwordMismatch
+                } else {
+                    (password.isEmpty() && confirmPassword.isEmpty()) || (password.isNotEmpty() && !passwordMismatch)
+                }
                 OutlinedTextField(
                     value = password,
                     onValueChange = { password = it },
-                    label = { Text("Kata Sandi") },
+                    label = { Text(if (isNewEmployee) "Kata Sandi *" else "Kata Sandi Baru (Opsional)") },
                     singleLine = true,
                     trailingIcon = {
                         IconButton(onClick = { showPass = !showPass }) {
                             Icon(
                                 imageVector = if (showPass) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                contentDescription = null
+                                contentDescription = if (showPass) "Sembunyikan kata sandi" else "Tampilkan kata sandi"
                             )
                         }
                     },
                     visualTransformation = if (showPass) VisualTransformation.None else PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    supportingText = if (!isNewEmployee && password.isEmpty() && confirmPassword.isEmpty()) {
+                        { Text("Kosongkan jika tidak ingin mengganti kata sandi.") }
+                    } else null,
                     modifier = Modifier.fillMaxWidth().testTag("cashier_password_input")
+                )
+                OutlinedTextField(
+                    value = confirmPassword,
+                    onValueChange = { confirmPassword = it },
+                    label = { Text(if (isNewEmployee) "Konfirmasi Kata Sandi *" else "Konfirmasi Kata Sandi Baru") },
+                    singleLine = true,
+                    isError = (password.isNotEmpty() || confirmPassword.isNotEmpty()) && passwordMismatch,
+                    trailingIcon = {
+                        IconButton(onClick = { showConfirmPass = !showConfirmPass }) {
+                            Icon(
+                                imageVector = if (showConfirmPass) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                contentDescription = if (showConfirmPass) "Sembunyikan konfirmasi kata sandi" else "Tampilkan konfirmasi kata sandi"
+                            )
+                        }
+                    },
+                    supportingText = if ((password.isNotEmpty() || confirmPassword.isNotEmpty()) && passwordMismatch) {
+                        {
+                            Text(
+                                text = "Kata sandi dan konfirmasi kata sandi harus sama.",
+                                color = DangerRed
+                            )
+                        }
+                    } else null,
+                    visualTransformation = if (showConfirmPass) VisualTransformation.None else PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    modifier = Modifier.fillMaxWidth().testTag("cashier_confirm_password_input")
                 )
                 val existingBoundPhone = remember(initial) {
                     PhoneNormalizer.normalize628(initial?.activeDevicePhone.orEmpty())
@@ -888,20 +930,34 @@ private fun CashierFormDialog(
             }
         },
         confirmButton = {
+            val isNewEmployee = initial == null
+            val passwordMismatch = password != confirmPassword
+            val passwordReady = if (isNewEmployee) {
+                password.isNotEmpty() && !passwordMismatch
+            } else {
+                (password.isEmpty() && confirmPassword.isEmpty()) || (password.isNotEmpty() && !passwordMismatch)
+            }
             val fieldsComplete = nama.trim().isNotEmpty() &&
                 trimmedUsername.isNotEmpty() &&
                 normEmail.isNotEmpty() &&
                 !isDuplicateEmail &&
-                password.isNotEmpty() &&
+                passwordReady &&
                 phoneValid
             Button(
                 onClick = {
-                    if (isDuplicateUsername) {
-                        viewModel.emitMessage("Username '$trimmedUsername' sudah dipakai oleh ${duplicateUser?.nama ?: "akun lain"}. Silakan buat username lain.")
-                    } else if (isDuplicateEmail) {
-                        viewModel.emitMessage("Email '$normEmail' sudah dipakai oleh ${duplicateEmailUser?.nama ?: "akun lain"}.")
-                    } else {
-                        onSave(nama, username, password, noTelepon, fotoUrl, normEmail)
+                    when {
+                        isDuplicateUsername -> {
+                            viewModel.emitMessage("Username '$trimmedUsername' sudah dipakai oleh ${duplicateUser?.nama ?: "akun lain"}. Silakan buat username lain.")
+                        }
+                        isDuplicateEmail -> {
+                            viewModel.emitMessage("Email '$normEmail' sudah dipakai oleh ${duplicateEmailUser?.nama ?: "akun lain"}.")
+                        }
+                        passwordMismatch -> {
+                            viewModel.emitMessage("Kata sandi dan konfirmasi kata sandi harus sama.")
+                        }
+                        else -> {
+                            onSave(nama, username, password, confirmPassword, noTelepon, fotoUrl, normEmail)
+                        }
                     }
                 },
                 enabled = fieldsComplete,

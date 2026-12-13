@@ -2355,54 +2355,115 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `coin device lock detection and persistent device id behave consistently`() = kotlinx.coroutines.runBlocking {
+    fun `coin server email binding classification normalization and session clear behave consistently`() = kotlinx.coroutines.runBlocking {
         val app = ApplicationProvider.getApplicationContext<android.app.Application>()
         val prefs = com.example.data.local.SessionPreferences(app)
 
-        val firstId = prefs.getOrCreateCoinDeviceId()
-        val secondId = prefs.getOrCreateCoinDeviceId()
-        assertTrue(firstId.isNotBlank())
-        assertEquals(firstId, secondId)
+        prefs.saveCoinWaPhone("081234567890")
+        prefs.saveCoinUserEmail("  Owner.Kasir@Example.COM ")
+        assertEquals("081234567890", prefs.getCoinWaPhone())
+        assertEquals("owner.kasir@example.com", prefs.getCoinUserEmail())
 
         val client = com.example.data.remote.CoinServerClient(
-            deviceIdProvider = { prefs.getOrCreateCoinDeviceId() }
+            emailProvider = { prefs.getCoinUserEmail() }
         )
-        assertEquals(firstId, client.getOrCreateDeviceId())
+        assertEquals("owner.kasir@example.com", client.resolveNormalizedEmail())
+        assertEquals("other@example.com", client.resolveNormalizedEmail("  OTHER@Example.COM "))
 
-        val classified = com.example.data.remote.CoinServerClient.classifyMessage(
-            rawMessage = "DEVICE_LOCKED: Nomor sedang aktif di device lain",
-            statusCode = 403
-        )
-        assertEquals(com.example.domain.model.CoinErrorType.DEVICE_LOCKED, classified.errorType)
-        assertEquals(com.example.domain.model.CoinRuleHelper.DEVICE_LOCKED_MESSAGE, classified.message)
-        assertTrue(com.example.data.remote.CoinServerClient.isDeviceLockedError(classified))
-        assertTrue(
-            com.example.data.remote.CoinServerClient.isDeviceLockedError(
-                RuntimeException("wrapped", IllegalStateException("DEVICE_LOCKED"))
-            )
-        )
-        assertFalse(
-            com.example.data.remote.CoinServerClient.isDeviceLockedError(
-                com.example.domain.model.CoinServerException(
-                    com.example.domain.model.CoinErrorType.CLIENT_BLOCKED,
-                    "Client blocked"
-                )
-            )
-        )
-        assertFalse(
-            com.example.sync.ResilientCloudSyncLayer.isTransientOutage(
-                com.example.domain.model.CoinErrorType.DEVICE_LOCKED
-            )
+        val invalidEmailRes = runCatching {
+            client.resolveNormalizedEmail("not-an-email")
+        }
+        assertTrue(invalidEmailRes.isFailure)
+        val invalidEmailErr = invalidEmailRes.exceptionOrNull() as? com.example.domain.model.CoinServerException
+        assertEquals(com.example.domain.model.CoinErrorType.INVALID_CLIENT_EMAIL, invalidEmailErr?.errorType)
+        assertEquals(
+            com.example.data.remote.CoinServerClient.INVALID_CLIENT_EMAIL_MESSAGE,
+            invalidEmailErr?.message
         )
 
-        val lockedResult = runCatching {
+        val emailBoundErr = com.example.data.remote.CoinServerClient.classifyMessage(
+            rawMessage = "EMAIL_ALREADY_BOUND: Email already used",
+            statusCode = 409,
+            code = "EMAIL_ALREADY_BOUND"
+        )
+        assertEquals(com.example.domain.model.CoinErrorType.EMAIL_ALREADY_BOUND, emailBoundErr.errorType)
+        assertEquals(
+            com.example.data.remote.CoinServerClient.EMAIL_ALREADY_BOUND_MESSAGE,
+            emailBoundErr.message
+        )
+
+        val waBoundErr = com.example.data.remote.CoinServerClient.classifyMessage(
+            rawMessage = "WA_BOUND_TO_OTHER_EMAIL",
+            statusCode = 409
+        )
+        assertEquals(com.example.domain.model.CoinErrorType.WA_BOUND_TO_OTHER_EMAIL, waBoundErr.errorType)
+        assertEquals(
+            com.example.data.remote.CoinServerClient.WA_BOUND_TO_OTHER_EMAIL_MESSAGE,
+            waBoundErr.message
+        )
+
+        val parsedConsumeError = runCatching {
             com.example.data.remote.CoinServerClient.parseConsumeResult(
-                raw = """{"ok":false,"success":false,"code":"DEVICE_LOCKED","message":"Locked on another device"}""",
+                raw = """{"ok":false,"success":false,"code":"EMAIL_ALREADY_BOUND","message":"Bound elsewhere"}""",
                 actionType = "TRANSAKSI"
             )
         }
-        assertTrue(lockedResult.isFailure)
-        assertTrue(com.example.data.remote.CoinServerClient.isDeviceLockedError(lockedResult.exceptionOrNull()))
+        assertTrue(parsedConsumeError.isFailure)
+        val consumeEx = parsedConsumeError.exceptionOrNull() as? com.example.domain.model.CoinServerException
+        assertEquals(com.example.domain.model.CoinErrorType.EMAIL_ALREADY_BOUND, consumeEx?.errorType)
+
+        val logsArr = com.example.data.remote.CoinServerClient.parseLogsResult(
+            """{"logs":[{"action_type":"TRANSAKSI","delta":-1},{"action_type":"TOPUP","delta":500}]}"""
+        )
+        assertEquals(2, logsArr.length())
+
+        prefs.clearUserSession()
+        assertEquals("", prefs.getCoinWaPhone())
+        assertEquals("", prefs.getCoinUserEmail())
+    }
+
+    @Test
+    fun `cashier upsert preserves local plaintext password when incoming is blank or bcrypt hash`() = kotlinx.coroutines.runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = androidx.room.Room.inMemoryDatabaseBuilder(context, com.example.data.local.KasirDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val prefs = com.example.data.local.SessionPreferences(context)
+            val repo = com.example.data.remote.KasirRepository(
+                context = context,
+                dao = db.kasirDao(),
+                sessionPrefs = prefs,
+                networkMonitor = com.example.util.NetworkConnectivityMonitor(context)
+            )
+            val initial = UserAccount(
+                id = "USR-KSR-PASS",
+                nama = "Kasir Sore",
+                username = "kasir_sore",
+                password = "SandiAsli123",
+                role = "Kasir",
+                email = "kasir.sore@example.com",
+                noTelepon = "6281234500011"
+            )
+            assertTrue(repo.upsertUser(initial).isSuccess)
+
+            assertTrue(
+                repo.upsertUser(initial.copy(nama = "Kasir Sore Edited", password = "")).isSuccess
+            )
+            assertEquals("SandiAsli123", db.kasirDao().getUserById("USR-KSR-PASS")?.password)
+
+            assertTrue(
+                repo.upsertUser(initial.copy(password = "${"$"}2y${"$"}10${"$"}fakeBcryptHashValue12345")).isSuccess
+            )
+            assertEquals("SandiAsli123", db.kasirDao().getUserById("USR-KSR-PASS")?.password)
+
+            assertTrue(
+                repo.upsertUser(initial.copy(password = "SandiBaru456")).isSuccess
+            )
+            assertEquals("SandiBaru456", db.kasirDao().getUserById("USR-KSR-PASS")?.password)
+        } finally {
+            db.close()
+        }
     }
 
     @Test

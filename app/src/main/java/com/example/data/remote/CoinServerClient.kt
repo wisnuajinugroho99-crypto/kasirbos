@@ -34,7 +34,7 @@ import java.util.concurrent.atomic.AtomicInteger
 
 class CoinServerClient(
     private val config: CoinServerConfig = CoinServerConfig(),
-    private val deviceIdProvider: (suspend () -> String)? = null,
+    private val emailProvider: (suspend () -> String)? = null,
     private val configProvider: (suspend () -> CoinServerConfig)? = null
 ) {
     private val httpClient = OkHttpClient.Builder()
@@ -44,15 +44,23 @@ class CoinServerClient(
         .build()
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
-    private val fallbackDeviceId: String by lazy { "AND-${java.util.UUID.randomUUID()}" }
-
-    suspend fun getOrCreateDeviceId(): String {
-        val provided = runCatching { deviceIdProvider?.invoke()?.trim().orEmpty() }.getOrDefault("")
-        return provided.ifBlank { fallbackDeviceId }
-    }
 
     private suspend fun resolveConfig(): CoinServerConfig {
         return runCatching { configProvider?.invoke() }.getOrNull() ?: config
+    }
+
+    suspend fun resolveNormalizedEmail(explicitEmail: String = ""): String {
+        val raw = explicitEmail.ifBlank {
+            runCatching { emailProvider?.invoke().orEmpty() }.getOrDefault("")
+        }
+        val clean = normalizeEmail(raw)
+        if (clean.isNotBlank() && !isValidEmailFormat(clean)) {
+            throw CoinServerException(
+                CoinErrorType.INVALID_CLIENT_EMAIL,
+                INVALID_CLIENT_EMAIL_MESSAGE
+            )
+        }
+        return clean
     }
 
     private fun ensureSupabaseConfig(activeConfig: CoinServerConfig) {
@@ -64,26 +72,20 @@ class CoinServerClient(
         }
     }
 
-    suspend fun getStatus(rawPhone: String): Result<CoinStatusSnapshot> = withContext(Dispatchers.IO) {
+    suspend fun getStatus(rawPhone: String, rawEmail: String = ""): Result<CoinStatusSnapshot> = withContext(Dispatchers.IO) {
         runCatching {
             val activeConfig = resolveConfig()
             ensureSupabaseConfig(activeConfig)
             val phone = normalizePhone08(rawPhone)
-            val deviceId = getOrCreateDeviceId()
+            val email = resolveNormalizedEmail(rawEmail)
             val payload = JSONObject().apply {
                 put("p_no_wa", phone)
+                put("p_email", email)
                 put("p_app_signature", activeConfig.clientAccessKey)
-                put("p_device_id", deviceId)
             }
             val raw = executeRpc("rpc_client_get_status", payload, activeConfig)
             val json = JSONObject(raw)
             checkBusinessErrorJson(json)
-            if (json.optBoolean("is_locked", false) || json.optBoolean("device_locked", false)) {
-                throw CoinServerException(
-                    CoinErrorType.DEVICE_LOCKED,
-                    CoinRuleHelper.DEVICE_LOCKED_MESSAGE
-                )
-            }
             if (json.optBoolean("is_blocked", false)) {
                 val reason = json.optString("block_reason", "")
                     .takeIf { it.isNotBlank() && it != "null" }
@@ -106,63 +108,89 @@ class CoinServerClient(
         }
     }
 
-    suspend fun getLogs(rawPhone: String, limit: Int = 50): Result<JSONArray> = withContext(Dispatchers.IO) {
+    suspend fun getLogs(
+        rawPhone: String,
+        limit: Int = 50,
+        rawEmail: String = ""
+    ): Result<JSONArray> = withContext(Dispatchers.IO) {
         runCatching {
             val activeConfig = resolveConfig()
             ensureSupabaseConfig(activeConfig)
             val phone = normalizePhone08(rawPhone)
+            val email = resolveNormalizedEmail(rawEmail)
             val safeLimit = limit.coerceIn(1, 200)
-            val encodedPhone = URLEncoder.encode(phone, "UTF-8")
-            val endpoint = "${activeConfig.supabaseUrl}/rest/v1/coin_mutations" +
-                "?no_wa=eq.$encodedPhone&order=id.desc&limit=$safeLimit"
-            val req = supabaseBuilder(endpoint, activeConfig).get().build()
-            val raw = executeHttp(req).trim()
-            if (raw.startsWith("[")) JSONArray(raw) else JSONArray()
+            val payload = JSONObject().apply {
+                put("p_no_wa", phone)
+                put("p_email", email)
+                put("p_app_signature", activeConfig.clientAccessKey)
+                put("p_limit", safeLimit)
+            }
+            val raw = executeRpc("rpc_client_get_logs", payload, activeConfig).trim()
+            parseLogsResult(raw)
         }
     }
 
-    suspend fun consumeTransaction(rawPhone: String, refCode: String = ""): Result<CoinConsumeResult> =
-        consumeCoins(rawPhone, actionType = "TRANSAKSI", refCode = refCode)
+    suspend fun consumeTransaction(
+        rawPhone: String,
+        refCode: String = "",
+        rawEmail: String = ""
+    ): Result<CoinConsumeResult> =
+        consumeCoins(rawPhone, actionType = "TRANSAKSI", refCode = refCode, rawEmail = rawEmail)
 
-    suspend fun consumeExport(rawPhone: String, refCode: String = ""): Result<CoinConsumeResult> =
-        consumeCoins(rawPhone, actionType = "EKSPOR", refCode = refCode)
+    suspend fun consumeExport(
+        rawPhone: String,
+        refCode: String = "",
+        rawEmail: String = ""
+    ): Result<CoinConsumeResult> =
+        consumeCoins(rawPhone, actionType = "EKSPOR", refCode = refCode, rawEmail = rawEmail)
 
-    suspend fun consumeAddEmployee(rawPhone: String, refCode: String = ""): Result<CoinConsumeResult> =
+    suspend fun consumeAddEmployee(
+        rawPhone: String,
+        refCode: String = "",
+        rawEmail: String = ""
+    ): Result<CoinConsumeResult> =
         consumeActionCoins(
             rawPhone = rawPhone,
             actionType = CoinRuleHelper.ACTION_ADD_KARYAWAN,
             cost = CoinRuleHelper.ADD_KARYAWAN_COIN_COST,
-            refCode = refCode
+            refCode = refCode,
+            rawEmail = rawEmail
         )
 
-    suspend fun consumeRegisterCloud(rawPhone: String, refCode: String = ""): Result<CoinConsumeResult> =
+    suspend fun consumeRegisterCloud(
+        rawPhone: String,
+        refCode: String = "",
+        rawEmail: String = ""
+    ): Result<CoinConsumeResult> =
         consumeActionCoins(
             rawPhone = rawPhone,
             actionType = CoinRuleHelper.ACTION_REGISTER_CLOUD,
             cost = CoinRuleHelper.REGISTER_CLOUD_COIN_COST,
-            refCode = refCode
+            refCode = refCode,
+            rawEmail = rawEmail
         )
 
     suspend fun consumeActionCoins(
         rawPhone: String,
         actionType: String,
         cost: Int,
-        refCode: String = ""
+        refCode: String = "",
+        rawEmail: String = ""
     ): Result<CoinConsumeResult> = withContext(Dispatchers.IO) {
         runCatching {
             val activeConfig = resolveConfig()
             ensureSupabaseConfig(activeConfig)
             val phone = normalizePhone08(rawPhone)
-            val deviceId = getOrCreateDeviceId()
+            val email = resolveNormalizedEmail(rawEmail)
             val cleanAction = actionType.trim().uppercase()
             val cleanCost = cost.coerceAtLeast(1)
             val cleanRef = refCode.trim()
             val payload = JSONObject().apply {
                 put("p_no_wa", phone)
+                put("p_email", email)
                 put("p_action_type", cleanAction)
                 put("p_ref_code", cleanRef)
                 put("p_app_signature", activeConfig.clientAccessKey)
-                put("p_device_id", deviceId)
             }
             val raw = try {
                 executeRpc("rpc_client_consume_coins", payload, activeConfig)
@@ -175,10 +203,10 @@ class CoinServerClient(
                     for (candidateAction in fallbackActions) {
                         val fallbackPayload = JSONObject().apply {
                             put("p_no_wa", phone)
+                            put("p_email", email)
                             put("p_action_type", candidateAction)
                             put("p_ref_code", fallbackRef)
                             put("p_app_signature", activeConfig.clientAccessKey)
-                            put("p_device_id", deviceId)
                         }
                         try {
                             fallbackResult = executeRpc("rpc_client_consume_coins", fallbackPayload, activeConfig)
@@ -202,42 +230,47 @@ class CoinServerClient(
     private suspend fun consumeCoins(
         rawPhone: String,
         actionType: String,
-        refCode: String
+        refCode: String,
+        rawEmail: String = ""
     ): Result<CoinConsumeResult> = withContext(Dispatchers.IO) {
         runCatching {
             val activeConfig = resolveConfig()
             ensureSupabaseConfig(activeConfig)
             val phone = normalizePhone08(rawPhone)
-            val deviceId = getOrCreateDeviceId()
+            val email = resolveNormalizedEmail(rawEmail)
             val cleanAction = actionType.trim().uppercase()
             val payload = JSONObject().apply {
                 put("p_no_wa", phone)
+                put("p_email", email)
                 put("p_action_type", cleanAction)
                 put("p_ref_code", refCode.trim())
                 put("p_app_signature", activeConfig.clientAccessKey)
-                put("p_device_id", deviceId)
             }
             val raw = executeRpc("rpc_client_consume_coins", payload, activeConfig)
             parseConsumeResult(raw, cleanAction)
         }
     }
 
-    suspend fun createOrder(rawPhone: String, packageId: String): Result<CoinCreateOrderResult> =
+    suspend fun createOrder(
+        rawPhone: String,
+        packageId: String,
+        rawEmail: String = ""
+    ): Result<CoinCreateOrderResult> =
         withContext(Dispatchers.IO) {
             runCatching {
                 val activeConfig = resolveConfig()
                 ensureSupabaseConfig(activeConfig)
                 val phone = normalizePhone08(rawPhone)
-                val deviceId = getOrCreateDeviceId()
+                val email = resolveNormalizedEmail(rawEmail)
                 val cleanPkg = packageId.trim()
                 if (cleanPkg.isBlank()) {
                     throw CoinServerException(CoinErrorType.SERVER_ERROR, "Pilih paket coin terlebih dahulu.")
                 }
                 val payload = JSONObject().apply {
                     put("p_no_wa", phone)
+                    put("p_email", email)
                     put("p_package_id", cleanPkg)
                     put("p_app_signature", activeConfig.clientAccessKey)
-                    put("p_device_id", deviceId)
                 }
                 val raw = executeRpc("rpc_client_create_order", payload, activeConfig)
                 parseCreateOrderResult(raw, cleanPkg)
@@ -290,6 +323,21 @@ class CoinServerClient(
         private const val PACKAGE_SELECT_COLUMNS =
             "id,name,package_type,coin_amount,duration_months,price_idr,description,qr_code_url,is_active,sort_order,discount_percent,service_fee_percent,tax_percent,promo_active,promo_poster_url,promo_interval_minutes"
 
+        const val EMAIL_ALREADY_BOUND_MESSAGE =
+            "Email ini sudah terhubung dengan nomor HP/WA lain (1 email hanya untuk 1 nomor HP)."
+        const val WA_BOUND_TO_OTHER_EMAIL_MESSAGE =
+            "Nomor HP/WA ini sudah terikat dengan email lain. Silakan gunakan email yang terdaftar atau hubungi Admin Server untuk reset email."
+        const val INVALID_CLIENT_EMAIL_MESSAGE =
+            "Format alamat email tidak valid. Pastikan email user login benar."
+
+        private val EMAIL_FORMAT_REGEX = Regex("^[A-Za-z0-9._%+\\-]+@[A-Za-z0-9.\\-]+\\.[A-Za-z]{2,}$")
+
+        fun normalizeEmail(raw: String): String =
+            raw.trim().lowercase()
+
+        fun isValidEmailFormat(email: String): Boolean =
+            email.isNotBlank() && EMAIL_FORMAT_REGEX.matches(email.trim())
+
         fun normalizePhone08(raw: String): String {
             val digits = raw.filter { it.isDigit() }
             if (digits.isEmpty()) {
@@ -311,6 +359,22 @@ class CoinServerClient(
                 )
             }
             return normalized
+        }
+
+        internal fun parseLogsResult(raw: String): JSONArray {
+            val trimmed = raw.trim()
+            if (trimmed.isBlank()) return JSONArray()
+            if (trimmed.startsWith("[")) return JSONArray(trimmed)
+            if (trimmed.startsWith("{")) {
+                val obj = JSONObject(trimmed)
+                checkBusinessErrorJson(obj)
+                return obj.optJSONArray("logs")
+                    ?: obj.optJSONArray("data")
+                    ?: obj.optJSONArray("items")
+                    ?: obj.optJSONArray("mutations")
+                    ?: JSONArray()
+            }
+            return JSONArray()
         }
 
         internal fun parseStatusSnapshot(root: JSONObject): CoinStatusSnapshot {
@@ -494,27 +558,6 @@ class CoinServerClient(
             )
         }
 
-        fun isDeviceLockedError(err: Throwable?): Boolean {
-            var current: Throwable? = err
-            var depth = 0
-            while (current != null && depth < 5) {
-                if (current is CoinServerException && current.errorType == CoinErrorType.DEVICE_LOCKED) {
-                    return true
-                }
-                val msg = current.message.orEmpty().lowercase()
-                if ("device_locked" in msg ||
-                    "device locked" in msg ||
-                    "terkunci pada perangkat lain" in msg ||
-                    "terkunci di perangkat lain" in msg
-                ) {
-                    return true
-                }
-                current = current.cause
-                depth++
-            }
-            return false
-        }
-
         internal fun isInvalidActionTypeError(err: Throwable?): Boolean {
             var current: Throwable? = err
             var depth = 0
@@ -540,25 +583,8 @@ class CoinServerClient(
             return false
         }
 
-        private fun isDeviceLockedPayloadOrMessage(code: String, rawMessage: String): Boolean {
-            val codeLower = code.trim().lowercase()
-            val msgLower = rawMessage.lowercase()
-            return "device_locked" in codeLower ||
-                "device_locked" in msgLower ||
-                "device locked" in msgLower ||
-                "terkunci" in msgLower ||
-                "perangkat lain" in msgLower
-        }
-
         private fun checkBusinessErrorJson(json: JSONObject) {
             val errCode = json.optString("error_code", json.optString("code", "")).trim()
-            val candidateMsg = json.optString("message", json.optString("error", "")).trim()
-            if (isDeviceLockedPayloadOrMessage(errCode, candidateMsg)) {
-                throw CoinServerException(
-                    CoinErrorType.DEVICE_LOCKED,
-                    CoinRuleHelper.DEVICE_LOCKED_MESSAGE
-                )
-            }
             if (json.has("ok") && !json.optBoolean("ok", true)) {
                 val msg = json.optString("message", json.optString("error", "Permintaan ditolak oleh Coin Server."))
                 throw classifyMessage(msg, code = errCode)
@@ -591,10 +617,20 @@ class CoinServerClient(
             val lower = rawMessage.lowercase()
             val codeUpper = code.trim().uppercase()
             return when {
-                isDeviceLockedPayloadOrMessage(code, rawMessage) ->
+                "EMAIL_ALREADY_BOUND" in codeUpper || "email_already_bound" in lower ->
                     CoinServerException(
-                        CoinErrorType.DEVICE_LOCKED,
-                        CoinRuleHelper.DEVICE_LOCKED_MESSAGE
+                        CoinErrorType.EMAIL_ALREADY_BOUND,
+                        EMAIL_ALREADY_BOUND_MESSAGE
+                    )
+                "WA_BOUND_TO_OTHER_EMAIL" in codeUpper || "wa_bound_to_other_email" in lower ->
+                    CoinServerException(
+                        CoinErrorType.WA_BOUND_TO_OTHER_EMAIL,
+                        WA_BOUND_TO_OTHER_EMAIL_MESSAGE
+                    )
+                "INVALID_CLIENT_EMAIL" in codeUpper || "invalid_client_email" in lower ->
+                    CoinServerException(
+                        CoinErrorType.INVALID_CLIENT_EMAIL,
+                        INVALID_CLIENT_EMAIL_MESSAGE
                     )
                 "UNAUTHORIZED_CLIENT_BUILD" in codeUpper || "unauthorized_client_build" in lower || "signature" in lower ->
                     CoinServerException(
@@ -643,11 +679,9 @@ class CoinServerClient(
 class CoinRealtimeClient(
     private val config: CoinServerConfig = CoinServerConfig(),
     private val scope: CoroutineScope,
-    private val deviceIdProvider: (suspend () -> String)? = null,
     private val configProvider: (suspend () -> CoinServerConfig)? = null,
     private val onPackagesOrConfigUpdated: () -> Unit,
-    private val onOrderApproved: (orderCode: String, noWa: String) -> Unit = { _, _ -> },
-    private val onDeviceLocked: (String) -> Unit = {}
+    private val onOrderApproved: (orderCode: String, noWa: String) -> Unit = { _, _ -> }
 ) {
     private val wsHttpClient = OkHttpClient.Builder()
         .connectTimeout(12, TimeUnit.SECONDS)
@@ -664,12 +698,6 @@ class CoinRealtimeClient(
     @Volatile
     private var shouldStayConnected = false
     private val refSeq = AtomicInteger(1)
-    private val fallbackDeviceId: String by lazy { "AND-${java.util.UUID.randomUUID()}" }
-
-    private suspend fun resolveDeviceId(): String {
-        val provided = runCatching { deviceIdProvider?.invoke()?.trim().orEmpty() }.getOrDefault("")
-        return provided.ifBlank { fallbackDeviceId }
-    }
 
     private suspend fun resolveConfig(): CoinServerConfig {
         return runCatching { configProvider?.invoke() }.getOrNull() ?: config
@@ -679,7 +707,6 @@ class CoinRealtimeClient(
         shouldStayConnected = true
         if (webSocket != null || connectJob?.isActive == true) return
         connectJob = scope.launch(Dispatchers.IO) {
-            resolveDeviceId()
             val activeConfig = resolveConfig()
             if (!activeConfig.isConfigured) return@launch
             if (shouldStayConnected && webSocket == null) {
@@ -808,14 +835,6 @@ class CoinRealtimeClient(
             val envelope = JSONObject(raw)
             val rawEvent = envelope.optString("event", "").trim()
             val payload = envelope.optJSONObject("payload") ?: JSONObject()
-
-            val payloadCode = payload.optString("code", payload.optString("error_code", "")).uppercase()
-            val payloadMsg = payload.optString("message", payload.optString("error", "")).uppercase()
-            if ("DEVICE_LOCKED" in payloadCode || "DEVICE_LOCKED" in payloadMsg) {
-                disconnect()
-                onDeviceLocked(CoinRuleHelper.DEVICE_LOCKED_MESSAGE)
-                return
-            }
 
             when (rawEvent.lowercase()) {
                 "postgres_changes" -> {

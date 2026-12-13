@@ -149,7 +149,6 @@ object ResilientCloudSyncLayer {
         val remaining = mutableListOf<PendingCoinTransactionEvent>()
         var syncedCount = 0
         var latestClient: CoinClientStatus? = null
-        var deviceLockedHit = false
 
         for (idx in events.indices) {
             val ev = events[idx]
@@ -164,11 +163,7 @@ object ResilientCloudSyncLayer {
                 result.getOrNull()?.client?.let { latestClient = it }
             } else {
                 val coinErr = result.exceptionOrNull() as? CoinServerException
-                if (coinErr?.errorType == CoinErrorType.DEVICE_LOCKED) {
-                    deviceLockedHit = true
-                    remaining.addAll(events.subList(idx, events.size))
-                    break
-                } else if (coinErr == null || isTransientOutage(coinErr.errorType)) {
+                if (coinErr == null || isTransientOutage(coinErr.errorType)) {
                     remaining.addAll(events.subList(idx, events.size))
                     break
                 } else {
@@ -195,8 +190,6 @@ object ResilientCloudSyncLayer {
             isOfflineFallbackActive = remaining.isNotEmpty(),
             lastRecoveryTimestampMs = if (syncedCount > 0) nowMs else _state.value.lastRecoveryTimestampMs,
             lastRecoveryMessage = when {
-                deviceLockedHit ->
-                    com.example.domain.model.CoinRuleHelper.DEVICE_LOCKED_MESSAGE
                 syncedCount > 0 && remaining.isEmpty() ->
                     "Pulih & sinkron: $syncedCount antrean transaksi selesai dikirim ke cloud."
                 remaining.isNotEmpty() ->

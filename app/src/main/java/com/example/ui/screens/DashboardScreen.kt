@@ -55,6 +55,7 @@ import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RoomService
+import androidx.compose.material.icons.filled.Today
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.filled.Visibility
@@ -104,6 +105,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.remote.KasirRepository
 import com.example.domain.model.CashFlowRecord
@@ -325,13 +327,15 @@ fun DashboardScreen(
 
                     Spacer(Modifier.height(6.dp))
                     val totalSaldoFormatted = Formatters.rupiah(summary.totalSaldo)
+                    val todaySaldoFormatted = Formatters.rupiah(todaySummary.totalSaldo)
+                    val balanceAmountStyle = if (totalSaldoFormatted.length > 13 || todaySaldoFormatted.length > 13) {
+                        MaterialTheme.typography.headlineMedium
+                    } else {
+                        MaterialTheme.typography.displaySmall
+                    }
                     Text(
                         text = if (showSaldo) totalSaldoFormatted else "Rp •••••••",
-                        style = if (totalSaldoFormatted.length > 13) {
-                            MaterialTheme.typography.headlineMedium
-                        } else {
-                            MaterialTheme.typography.displaySmall
-                        },
+                        style = balanceAmountStyle,
                         fontWeight = FontWeight.Bold,
                         color = PureWhite,
                         maxLines = 1,
@@ -342,47 +346,52 @@ fun DashboardScreen(
                     )
 
                     Spacer(Modifier.height(10.dp))
-                    Surface(
-                        color = PureWhite.copy(alpha = 0.14f),
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, PureWhite.copy(alpha = 0.22f)),
+                    HorizontalDivider(color = PureWhite.copy(alpha = 0.16f))
+                    Spacer(Modifier.height(10.dp))
+
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("dashboard_saldo_hari_ini_card")
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                Icons.Default.Today,
+                                contentDescription = null,
+                                tint = PureWhite.copy(alpha = 0.88f),
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
                             Text(
                                 text = "Saldo Hari Ini",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = PureWhite.copy(alpha = 0.88f),
-                                maxLines = 1
-                            )
-                            Text(
-                                text = if (showSaldo) Formatters.rupiah(todaySummary.totalSaldo) else "Rp •••••••",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = PureWhite,
-                                maxLines = 1,
-                                modifier = Modifier.testTag("dashboard_saldo_hari_ini_value")
+                                style = MaterialTheme.typography.titleMedium,
+                                color = PureWhite.copy(alpha = 0.9f)
                             )
                         }
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = if (showSaldo) todaySaldoFormatted else "Rp •••••••",
+                            style = balanceAmountStyle,
+                            fontWeight = FontWeight.Bold,
+                            color = PureWhite,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("dashboard_saldo_hari_ini_value")
+                        )
                     }
 
                     Spacer(Modifier.height(10.dp))
                     Column(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         SaldoSubBox(
                             icon = Icons.Default.Payments,
                             label = "Uang Tunai (Cash)",
-                            amount = if (showSaldo) Formatters.rupiah(summary.saldoTunai) else "Rp •••••••",
+                            utamaAmount = if (showSaldo) Formatters.rupiah(summary.saldoTunai) else "Rp •••••••",
+                            hariIniAmount = if (showSaldo) Formatters.rupiah(todaySummary.saldoTunai) else "Rp •••••••",
                             onClick = { activeBreakdownType = SaldoBreakdownType.TUNAI },
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -391,7 +400,8 @@ fun DashboardScreen(
                         SaldoSubBox(
                             icon = Icons.Default.CreditCard,
                             label = "Non-Tunai (QRIS/TF)",
-                            amount = if (showSaldo) Formatters.rupiah(summary.saldoNonTunai) else "Rp •••••••",
+                            utamaAmount = if (showSaldo) Formatters.rupiah(summary.saldoNonTunai) else "Rp •••••••",
+                            hariIniAmount = if (showSaldo) Formatters.rupiah(todaySummary.saldoNonTunai) else "Rp •••••••",
                             onClick = { activeBreakdownType = SaldoBreakdownType.NON_TUNAI },
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -532,21 +542,22 @@ fun DashboardScreen(
 private fun SaldoSubBox(
     icon: ImageVector,
     label: String,
-    amount: String,
+    utamaAmount: String,
+    hariIniAmount: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Surface(
-        color = PureWhite.copy(alpha = 0.14f),
-        shape = RoundedCornerShape(10.dp),
+        color = PureWhite.copy(alpha = 0.13f),
+        shape = RoundedCornerShape(9.dp),
         modifier = modifier
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(9.dp))
             .clickable(onClick = onClick)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(horizontal = 10.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -554,24 +565,33 @@ private fun SaldoSubBox(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.weight(1f)
             ) {
-                Icon(icon, contentDescription = null, tint = PureWhite, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(8.dp))
+                Icon(icon, contentDescription = null, tint = PureWhite.copy(alpha = 0.9f), modifier = Modifier.size(14.dp))
+                Spacer(Modifier.width(6.dp))
                 Text(
                     text = label,
-                    style = MaterialTheme.typography.labelMedium,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
                     color = PureWhite.copy(alpha = 0.92f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
             Spacer(Modifier.width(8.dp))
-            Text(
-                text = amount,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Bold,
-                color = PureWhite,
-                maxLines = 1
-            )
+            Column(horizontalAlignment = Alignment.End) {
+                Text(
+                    text = "Utama: $utamaAmount",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = PureWhite,
+                    maxLines = 1
+                )
+                Text(
+                    text = "Hari Ini: $hariIniAmount",
+                    fontSize = 10.sp,
+                    color = PureWhite.copy(alpha = 0.84f),
+                    maxLines = 1
+                )
+            }
         }
     }
 }
@@ -582,15 +602,14 @@ private fun DashboardCoinSlimPrompt(
     onOpenPusatCoin: () -> Unit
 ) {
     val client = coinState.statusSnapshot?.client
-    val isDeviceLocked = coinState.isDeviceLocked
     val isExhausted = client?.isExhaustedOrBlocked == true
     val isLow = client != null &&
         client.coinReguler <= com.example.domain.model.CoinRuleHelper.LOW_FREE_COIN_BANNER_THRESHOLD &&
         client.isLowWarning
 
-    if (!isDeviceLocked && !isExhausted && !isLow) return
+    if (!isExhausted && !isLow) return
 
-    val isDanger = isDeviceLocked || isExhausted
+    val isDanger = isExhausted
 
     Surface(
         color = if (isDanger) DangerRedContainer else WarningAmberContainer,
@@ -618,10 +637,10 @@ private fun DashboardCoinSlimPrompt(
                 CoinLetterBadge(sizeDp = 20, highlightDanger = isDanger)
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    text = when {
-                        isDeviceLocked -> "Perangkat terkunci di akun WA lain. Ketuk untuk detail di Pusat Koin."
-                        isExhausted -> "Koin habis / diblokir! Ketuk untuk Top Up di Pusat Koin."
-                        else -> "Sisa koin menipis (${client?.usableCoins ?: 0} Koin). Isi ulang di Pusat Koin."
+                    text = if (isExhausted) {
+                        "Koin habis / diblokir! Ketuk untuk Top Up di Pusat Koin."
+                    } else {
+                        "Sisa koin menipis (${client?.usableCoins ?: 0} Koin). Isi ulang di Pusat Koin."
                     },
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.Bold,

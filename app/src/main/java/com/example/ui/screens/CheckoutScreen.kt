@@ -115,8 +115,7 @@ fun CheckoutScreen(
     val loyaltyConfig by viewModel.loyaltyConfig.collectAsStateWithLifecycle()
     val coinState by viewModel.coinUiState.collectAsStateWithLifecycle()
     val isCadanganDepleted = com.example.domain.model.CoinRuleHelper.isCadanganDepleted(coinState.statusSnapshot?.client)
-    val isDeviceLocked = coinState.isDeviceLocked
-    val isCheckoutBlocked = isCadanganDepleted || isDeviceLocked
+    val isCheckoutBlocked = isCadanganDepleted
 
     var selectedMode by remember { mutableStateOf(PaymentOrderMode.BAYAR_LANGSUNG) }
     var paymentMethod by remember { mutableStateOf("Tunai") }
@@ -1352,15 +1351,7 @@ fun CheckoutScreen(
                     .navigationBarsPadding(),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                if (isDeviceLocked) {
-                    Text(
-                        text = com.example.domain.model.CoinRuleHelper.DEVICE_LOCKED_MESSAGE,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = DangerRed,
-                        modifier = Modifier.testTag("checkout_device_locked_banner")
-                    )
-                } else if (isCadanganDepleted) {
+                if (isCadanganDepleted) {
                     Text(
                         text = "Koin Cadangan habis (0). Isi koin atau beli Paket Unlimited di Pusat Coin untuk transaksi.",
                         style = MaterialTheme.typography.labelSmall,

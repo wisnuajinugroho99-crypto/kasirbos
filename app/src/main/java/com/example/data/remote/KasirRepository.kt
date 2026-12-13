@@ -404,7 +404,13 @@ class KasirRepository(
             val clientKey = resolveConfiguredClientKey()
             try {
                 val authRes = PrivateApiClient.login(baseUrl, identifier, password, clientKey)
-                persistServerAuthSession(baseUrl, clientKey, authRes, syncUsers = true)
+                persistServerAuthSession(
+                    baseUrl = baseUrl,
+                    clientKey = clientKey,
+                    authRes = authRes,
+                    syncUsers = true,
+                    verifiedPassword = password
+                )
                 authRes
             } catch (err: Throwable) {
                 if (PrivateApiClient.isAccountPurgedError(err)) {
@@ -462,7 +468,8 @@ class KasirRepository(
                     authRes = authRes,
                     syncUsers = true,
                     explicitDevicePhone = normPhone,
-                    explicitDeviceLabel = deviceLabel
+                    explicitDeviceLabel = deviceLabel,
+                    verifiedPassword = password
                 )
                 authRes
             } catch (err: Throwable) {
@@ -1602,7 +1609,8 @@ class KasirRepository(
         authRes: AuthApiResult,
         syncUsers: Boolean,
         explicitDevicePhone: String = "",
-        explicitDeviceLabel: String = ""
+        explicitDeviceLabel: String = "",
+        verifiedPassword: String = ""
     ) {
         sessionPrefs.saveServerConfig(baseUrl, clientKey)
         if (authRes.token.isNotBlank()) {
@@ -1655,9 +1663,19 @@ class KasirRepository(
             databaseId = PrivateApiClient.buildDatabaseTag(baseUrl)
         )
         sessionPrefs.touchActivityAt()
+        val existingLocalPass = dao.getUserById(authRes.user.id)
+            ?.password
+            ?.takeIf { !it.startsWith("$2") }
+            .orEmpty()
+        val remotePlainPass = authRes.user.password
+            .takeIf { it.isNotBlank() && !it.startsWith("$2") }
+            .orEmpty()
+        val resolvedPassword = verifiedPassword
+            .ifBlank { remotePlainPass }
+            .ifBlank { existingLocalPass }
         val mergedUser = authRes.user.copy(
             email = normEmail.ifBlank { authRes.user.email },
-            password = authRes.user.password.ifBlank { "" },
+            password = resolvedPassword,
             activeDevicePhone = resolvedPhone.ifBlank { authRes.user.activeDevicePhone },
             sessionToken = authRes.token.ifBlank { authRes.user.sessionToken }
         )
@@ -2079,8 +2097,15 @@ class KasirRepository(
             }
             val resolvedActivePhone = PhoneNormalizer.normalize628(user.activeDevicePhone)
                 .ifBlank { existing?.activeDevicePhone.orEmpty() }
+            val existingLocalPass = existing?.password?.takeIf { !it.startsWith("$2") }.orEmpty()
+            val resolvedPass = if (user.password.isNotBlank() && !user.password.startsWith("$2")) {
+                user.password
+            } else {
+                existingLocalPass
+            }
             val cleanUser = user.copy(
                 username = cleanUsername,
+                password = resolvedPass,
                 email = normEmail,
                 noTelepon = norm628.ifBlank { existing?.noTelepon.orEmpty() },
                 statusAkun = user.statusAkun.ifBlank { existing?.statusAkun.orEmpty().ifBlank { "ACTIVE" } },

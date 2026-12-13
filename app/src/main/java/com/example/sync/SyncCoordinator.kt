@@ -426,7 +426,7 @@ object SyncCoordinator {
                     ResilientCloudSyncLayer.flushPendingCoinEvents(
                         sessionPrefs = sessionPrefs,
                         coinClient = com.example.data.remote.CoinServerClient(
-                            deviceIdProvider = { sessionPrefs.getOrCreateCoinDeviceId() },
+                            emailProvider = { sessionPrefs.getCoinUserEmail() },
                             configProvider = { com.example.domain.model.CoinServerConfig() }
                         )
                     )

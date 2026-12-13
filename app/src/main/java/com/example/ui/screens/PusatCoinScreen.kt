@@ -296,15 +296,17 @@ fun PusatCoinScreen(
 
         // Error / Alert Banners
         if (!coinState.lastError.isNullOrBlank()) {
-            val isDeviceLockedError =
-                coinState.lastErrorType == com.example.domain.model.CoinErrorType.DEVICE_LOCKED ||
-                    coinState.isDeviceLocked
+            val alertTitle = when (coinState.lastErrorType) {
+                com.example.domain.model.CoinErrorType.EMAIL_ALREADY_BOUND -> "Email Sudah Terhubung ke No. WA Lain"
+                com.example.domain.model.CoinErrorType.WA_BOUND_TO_OTHER_EMAIL -> "No. WA Terdaftar di Email Lain"
+                com.example.domain.model.CoinErrorType.INVALID_CLIENT_EMAIL -> "Format Email Tidak Valid"
+                else -> "Perhatian Coin Server"
+            }
             item {
                 CoinAlertBanner(
-                    title = if (isDeviceLockedError) "Perangkat Terkunci (DEVICE_LOCKED)" else "Perhatian Coin Server",
+                    title = alertTitle,
                     message = coinState.lastError!!,
-                    isDanger = true,
-                    modifier = if (isDeviceLockedError) Modifier.testTag("coin_device_locked_banner") else Modifier
+                    isDanger = true
                 )
             }
         }
@@ -582,7 +584,6 @@ fun PusatCoinScreen(
                     hasPendingOrder = pendingOrderForPkg != null,
                     isCreatingOrder = coinState.isCreatingOrder,
                     isPhoneConfirmed = coinState.isPhoneConfirmed,
-                    isDeviceLocked = coinState.isDeviceLocked,
                     onCreateOrder = {
                         viewModel.clearPromoHighlight()
                         if (pendingOrderForPkg != null) {
@@ -636,7 +637,6 @@ fun PusatCoinScreen(
                     hasPendingOrder = pendingOrderForPkg != null,
                     isCreatingOrder = coinState.isCreatingOrder,
                     isPhoneConfirmed = coinState.isPhoneConfirmed,
-                    isDeviceLocked = coinState.isDeviceLocked,
                     onCreateOrder = {
                         viewModel.clearPromoHighlight()
                         if (pendingOrderForPkg != null) {
@@ -1289,7 +1289,6 @@ private fun CoinPackageCard(
     hasPendingOrder: Boolean = false,
     isCreatingOrder: Boolean,
     isPhoneConfirmed: Boolean,
-    isDeviceLocked: Boolean = false,
     onCreateOrder: () -> Unit,
     onNegoWa: () -> Unit
 ) {
@@ -1490,7 +1489,7 @@ private fun CoinPackageCard(
             } else {
                 Button(
                     onClick = onCreateOrder,
-                    enabled = !isCreatingOrder && isPhoneConfirmed && !isDeviceLocked,
+                    enabled = !isCreatingOrder && isPhoneConfirmed,
                     shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = if (isHighlighted) SuccessGreen else PrimaryBlue,
@@ -1512,7 +1511,6 @@ private fun CoinPackageCard(
                     } else {
                         Text(
                             text = when {
-                                isDeviceLocked -> "Perangkat Terkunci"
                                 !isPhoneConfirmed -> "Konfirmasi No. WA Dulu"
                                 hasPendingOrder -> "Lihat Order Pending"
                                 isHighlighted -> "Buat Order Sekarang"

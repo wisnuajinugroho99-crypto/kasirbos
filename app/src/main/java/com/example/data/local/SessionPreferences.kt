@@ -104,7 +104,7 @@ class SessionPreferences(private val context: Context) {
         val SELECTED_USER_ROLE = stringPreferencesKey("selected_user_role")
         val TRANSACTION_RETENTION_DAYS = intPreferencesKey("transaction_retention_days")
         val OFFLINE_COIN_FAILURES_JSON = stringPreferencesKey("offline_coin_failures_json")
-        val COIN_DEVICE_ID = stringPreferencesKey("coin_device_id")
+        val COIN_USER_EMAIL = stringPreferencesKey("coin_user_email")
         val LAST_ACTIVITY_AT_MS = longPreferencesKey("last_activity_at_ms")
         val DEVICE_BOUND_EMAIL = stringPreferencesKey("device_bound_email")
         val DEVICE_BOUND_PHONE = stringPreferencesKey("device_bound_phone")
@@ -331,6 +331,13 @@ class SessionPreferences(private val context: Context) {
             prefs[Keys.LOGGED_IN_USER_ID] = ""
             prefs[Keys.LOGGED_IN_USER_ROLE] = ""
             prefs.remove(Keys.API_AUTH_TOKEN)
+            prefs.remove(Keys.COIN_WA_PHONE)
+            prefs.remove(Keys.COIN_USER_EMAIL)
+            prefs.remove(Keys.COIN_STATUS_CACHE_JSON)
+            prefs.remove(Keys.LAST_KNOWN_COIN_PHONE)
+            prefs.remove(Keys.LAST_KNOWN_COIN_TOTAL)
+            prefs.remove(Keys.LAST_KNOWN_COIN_UNLIMITED)
+            prefs.remove(Keys.LAST_CELEBRATED_COIN_ORDER)
         }
     }
 
@@ -398,6 +405,7 @@ class SessionPreferences(private val context: Context) {
             prefs.remove(Keys.CLOUD_REGISTERED_PHONES)
             prefs.remove(Keys.SELECTED_USER_ROLE)
             prefs.remove(Keys.COIN_WA_PHONE)
+            prefs.remove(Keys.COIN_USER_EMAIL)
             prefs.remove(Keys.COIN_STATUS_CACHE_JSON)
             prefs.remove(Keys.PENDING_COIN_EVENTS_JSON)
             prefs.remove(Keys.LAST_KNOWN_COIN_PHONE)
@@ -975,21 +983,15 @@ class SessionPreferences(private val context: Context) {
         }
     }
 
-    suspend fun getOrCreateCoinDeviceId(): String {
-        val existing = (context.kasirDataStore.data.first()[Keys.COIN_DEVICE_ID] ?: "").trim()
-        if (existing.isNotBlank()) return existing
-        var resolved = ""
+    suspend fun getCoinUserEmail(): String =
+        (context.kasirDataStore.data.first()[Keys.COIN_USER_EMAIL] ?: "").trim().lowercase()
+
+    suspend fun saveCoinUserEmail(email: String) {
+        val clean = email.trim().lowercase()
         context.kasirDataStore.edit { prefs ->
-            val current = (prefs[Keys.COIN_DEVICE_ID] ?: "").trim()
-            if (current.isNotBlank()) {
-                resolved = current
-            } else {
-                val created = "AND-${java.util.UUID.randomUUID()}"
-                prefs[Keys.COIN_DEVICE_ID] = created
-                resolved = created
-            }
+            if (clean.isBlank()) prefs.remove(Keys.COIN_USER_EMAIL)
+            else prefs[Keys.COIN_USER_EMAIL] = clean
         }
-        return resolved
     }
 
     suspend fun saveCoinStatusCacheJson(rawJson: String) {

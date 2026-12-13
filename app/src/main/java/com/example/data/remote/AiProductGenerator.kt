@@ -8,6 +8,7 @@ import android.util.Base64
 import android.util.Log
 import com.example.BuildConfig
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.ImagePart
@@ -293,6 +294,9 @@ class AiProductGenerator(private val context: Context) {
             .takeIf { it.isNotEmpty() && !it.equals("CONFIGURE_IN_SECRETS_PANEL", ignoreCase = true) }
             .orEmpty()
 
+    private fun isFirebaseInitialized(): Boolean =
+        runCatching { FirebaseApp.getApps(context).isNotEmpty() }.getOrDefault(false)
+
     private fun fullErrorChainMessage(err: Throwable): String {
         return generateSequence(err) { it.cause }
             .take(6)
@@ -414,6 +418,11 @@ class AiProductGenerator(private val context: Context) {
         userPrompt: String,
         referenceUri: Uri? = null
     ): AiGeneratedProductDraft = withContext(Dispatchers.IO) {
+        if (!isFirebaseInitialized()) {
+            throw IllegalStateException(
+                "FirebaseApp belum diinisialisasi untuk fitur Katalog AI otomatis. Anda tetap bisa menggunakan tombol 'Buat Foto AI' pada form Tambah/Edit Produk dengan GEMINI_API_KEY."
+            )
+        }
         val refBitmap = referenceUri?.let { decodeScaledBitmap(it, 1024) }
         val instruction = buildString {
             appendLine("Kamu adalah asisten katalog POS UMKM Indonesia.")
@@ -459,6 +468,11 @@ class AiProductGenerator(private val context: Context) {
         desiredCount: Int = 0, // 0 = otomatis dari deskripsi (3-5 produk)
         referenceUri: Uri? = null
     ): List<AiGeneratedProductDraft> = withContext(Dispatchers.IO) {
+        if (!isFirebaseInitialized()) {
+            throw IllegalStateException(
+                "FirebaseApp belum diinisialisasi untuk fitur Katalog AI otomatis. Anda tetap bisa menggunakan tombol 'Buat Foto AI' pada form Tambah/Edit Produk dengan GEMINI_API_KEY."
+            )
+        }
         val refBitmap = referenceUri?.let { decodeScaledBitmap(it, 1024) }
         val countInstruction = if (desiredCount > 0) {
             "Buatkan TEPAT $desiredCount produk berbeda dalam array JSON 'products'."
@@ -518,19 +532,25 @@ class AiProductGenerator(private val context: Context) {
         val cleanName = productName.trim()
         require(cleanName.isNotEmpty()) { "Nama Produk tidak boleh kosong." }
 
+        val apiKey = directApiKey
+        if (apiKey.isEmpty()) {
+            throw IllegalStateException(
+                "GEMINI_API_KEY belum dikonfigurasi. Tambahkan GEMINI_API_KEY di panel Secrets AI Studio agar Buat Foto AI dapat digunakan langsung tanpa FirebaseApp."
+            )
+        }
+
         val englishVisualDesc = if (isCustomPrompt) {
             cleanName
         } else {
-            translateProductNameToEnglishVisualPrompt(cleanName, category)
+            translateProductNameToEnglishVisualPrompt(
+                productName = cleanName,
+                category = category,
+                forceDirectRestOnly = true
+            )
         }
         val catalogPrompt = "$englishVisualDesc, commercial product photography, isolated on clean solid white background, bright studio lighting, centered, sharp focus, no text, no watermark"
 
-        val apiKey = directApiKey
-        val bitmap = if (apiKey.isNotEmpty()) {
-            generateImageViaDirectGeminiApi(catalogPrompt, apiKey, null)
-        } else {
-            generateBitmapViaFirebaseAi(catalogPrompt, null)
-        }
+        val bitmap = generateImageViaDirectGeminiApi(catalogPrompt, apiKey, null)
         val savedFile = saveBitmapSquare300Jpeg(bitmap, "ai_prd")
         bitmap to savedFile
     }
@@ -548,10 +568,12 @@ class AiProductGenerator(private val context: Context) {
         }
 
         val apiKey = directApiKey
-        val bitmap = if (apiKey.isNotEmpty()) {
-            generateImageViaDirectGeminiApi(promptToUse, apiKey, refBitmap)
-        } else {
-            generateBitmapViaFirebaseAi(promptToUse, refBitmap)
+        val bitmap = when {
+            apiKey.isNotEmpty() -> generateImageViaDirectGeminiApi(promptToUse, apiKey, refBitmap)
+            isFirebaseInitialized() -> generateBitmapViaFirebaseAi(promptToUse, refBitmap)
+            else -> throw IllegalStateException(
+                "GEMINI_API_KEY belum dikonfigurasi di panel Secrets AI Studio dan FirebaseApp belum aktif."
+            )
         }
 
         val savedFile = saveBitmapToLocalImages(bitmap, "ai_prd")
@@ -560,7 +582,8 @@ class AiProductGenerator(private val context: Context) {
 
     private suspend fun translateProductNameToEnglishVisualPrompt(
         productName: String,
-        category: String
+        category: String,
+        forceDirectRestOnly: Boolean = false
     ): String {
         val instruction = buildString {
             append("Translate this Indonesian POS product name into a concise English visual description ")
@@ -573,17 +596,19 @@ class AiProductGenerator(private val context: Context) {
         }
         val apiKey = directApiKey
         val translated = runCatching {
-            if (apiKey.isNotEmpty()) {
-                translateViaDirectGeminiRest(instruction, apiKey)
-            } else {
-                runWithFallback(
-                    primary = simpleTextPrimaryModel,
-                    fallback = simpleTextFallbackModel,
-                    primaryTimeoutMs = 15_000L,
-                    fallbackTimeoutMs = 15_000L
-                ) { model ->
-                    model.generateContent(instruction).text.orEmpty()
+            when {
+                apiKey.isNotEmpty() -> translateViaDirectGeminiRest(instruction, apiKey)
+                !forceDirectRestOnly && isFirebaseInitialized() -> {
+                    runWithFallback(
+                        primary = simpleTextPrimaryModel,
+                        fallback = simpleTextFallbackModel,
+                        primaryTimeoutMs = 15_000L,
+                        fallbackTimeoutMs = 15_000L
+                    ) { model ->
+                        model.generateContent(instruction).text.orEmpty()
+                    }
                 }
+                else -> ""
             }
         }.onFailure { err ->
             if (err is CancellationException) throw err
@@ -780,6 +805,11 @@ class AiProductGenerator(private val context: Context) {
         promptToUse: String,
         refBitmap: Bitmap?
     ): Bitmap {
+        if (!isFirebaseInitialized()) {
+            throw IllegalStateException(
+                "FirebaseApp belum diinisialisasi. Tambahkan GEMINI_API_KEY di panel Secrets AI Studio untuk membuat foto produk AI."
+            )
+        }
         return runWithFallback(
             primary = primaryImageModel,
             fallback = primaryImageTextModel,

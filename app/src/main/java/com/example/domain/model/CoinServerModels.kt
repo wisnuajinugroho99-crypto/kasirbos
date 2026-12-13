@@ -39,10 +39,12 @@ data class CoinServerConfig(
 enum class CoinErrorType {
     CONFIG_ERROR,
     INVALID_PHONE,
+    INVALID_CLIENT_EMAIL,
+    EMAIL_ALREADY_BOUND,
+    WA_BOUND_TO_OTHER_EMAIL,
     UNAUTHORIZED_CLIENT_BUILD,
     MAINTENANCE,
     CLIENT_BLOCKED,
-    DEVICE_LOCKED,
     NEXT_DAY_BLOCKED,
     INSUFFICIENT_COINS,
     OFFLINE_OR_TIMEOUT,
@@ -218,6 +220,7 @@ data class CoinTopupSuccessNotice(
 
 data class CoinUiState(
     val phone08: String = "",
+    val userEmail: String = "",
     val isLoadingStatus: Boolean = false,
     val isLoadingPackages: Boolean = false,
     val isCoinActionBusy: Boolean = false,
@@ -231,8 +234,7 @@ data class CoinUiState(
     val lastUpdatedLabel: String = "",
     val lastPackageSyncMs: Long = 0L,
     val pendingOfflineCoinCount: Int = 0,
-    val isCloudRegistered: Boolean = false,
-    val isDeviceLocked: Boolean = false
+    val isCloudRegistered: Boolean = false
 ) {
     val isPhoneConfirmed: Boolean get() = phone08.isNotBlank()
 }
@@ -290,8 +292,6 @@ object CoinRuleHelper {
     const val REGISTER_CLOUD_COIN_COST = 100
     const val ACTION_ADD_KARYAWAN = "ADD_KARYAWAN"
     const val ACTION_REGISTER_CLOUD = "REGISTER_CLOUD"
-    const val DEVICE_LOCKED_MESSAGE =
-        "Nomor WA ini sudah terdaftar dan terkunci pada perangkat lain. Hubungi Admin Server untuk Reset Perangkat."
 
     fun shouldTriggerSetupForLowCoin(client: CoinClientStatus?): Boolean {
         if (client == null || client.isUnlimited) return false

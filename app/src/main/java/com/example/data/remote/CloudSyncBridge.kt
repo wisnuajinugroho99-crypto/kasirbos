@@ -105,10 +105,18 @@ object CloudSyncBridge {
             val localById = dao.getUsersOnce().associateBy { it.id }
             val merged = cleaned.map { r ->
                 val local = localById[r.id]
+                val resolvedPassword = if (r.password.isNotBlank() && !r.password.startsWith("$2")) {
+                    r.password
+                } else {
+                    local?.password?.takeIf { !it.startsWith("$2") }.orEmpty()
+                }
                 when {
                     local != null && local.pendingSync -> local
-                    local != null && local.sessionToken.isNotBlank() -> r.copy(sessionToken = local.sessionToken)
-                    else -> r
+                    local != null && local.sessionToken.isNotBlank() -> r.copy(
+                        password = resolvedPassword,
+                        sessionToken = local.sessionToken
+                    )
+                    else -> r.copy(password = resolvedPassword)
                 }
             }
             val remoteIds = merged.mapTo(HashSet()) { it.id }
@@ -473,8 +481,17 @@ object CloudSyncBridge {
             .map { jsonToUser(it) }
             .filter { it.id !in delUsers }
             .map { remote ->
-                val localToken = existingUsersById[remote.id]?.sessionToken.orEmpty()
-                if (localToken.isNotBlank()) remote.copy(sessionToken = localToken) else remote
+                val local = existingUsersById[remote.id]
+                val localToken = local?.sessionToken.orEmpty()
+                val resolvedPassword = if (remote.password.isNotBlank() && !remote.password.startsWith("$2")) {
+                    remote.password
+                } else {
+                    local?.password?.takeIf { !it.startsWith("$2") }.orEmpty()
+                }
+                remote.copy(
+                    password = resolvedPassword,
+                    sessionToken = if (localToken.isNotBlank()) localToken else remote.sessionToken
+                )
             }
         if (remoteUsers.isNotEmpty()) {
             dao.replaceAllUsers(remoteUsers)
@@ -695,7 +712,9 @@ object CloudSyncBridge {
         put("id", u.id)
         put("nama", u.nama)
         put("username", u.username)
-        put("password", u.password)
+        if (u.password.isNotBlank() && !u.password.startsWith("$2")) {
+            put("password", u.password)
+        }
         put("role", u.role)
         put("email", com.example.domain.model.EmailNormalizer.normalizeStrict(u.email).ifBlank { u.email.trim().lowercase() })
         put("foto_url", u.fotoUrl)
